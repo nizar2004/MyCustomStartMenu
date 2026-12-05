@@ -175,38 +175,6 @@ Item {
         }
     }
 
-    // pin toggle (the star stays clickable everywhere on the tile)
-    Item {
-        width: 24
-        height: 24
-        z: 101
-        anchors.top: parent.top
-        anchors.right: parent.right
-        anchors.margins: 4
-        visible: tileHover.hovered || tile.modelData.pinned
-        opacity: tile.modelData.pinned ? 1.0 : (tileHover.hovered ? 0.7 : 0)
-        Behavior on opacity {
-            NumberAnimation { duration: 120 }
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            radius: 12
-            color: pinArea.containsMouse ? Qt.alpha(tab.accent, 0.18) : "transparent"
-        }
-        Kirigami.Icon {
-            anchors.fill: parent
-            anchors.margins: 5
-            source: tile.modelData.pinned ? "starred" : "non-starred"
-            isMask: true
-            color: tile.modelData.pinned ? tab.accent : Qt.alpha(Kirigami.Theme.textColor, 0.7)
-        }
-        MouseArea {
-            id: pinArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: DashState.togglePin(tile.modelData.id)
-        }
-    }
+    // pinning is done from the right-click context menu only (AppsTab's
+    // shared tile menu) — no star button on the tile itself
 }

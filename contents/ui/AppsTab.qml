@@ -1040,7 +1040,7 @@ Item {
                         Text {
                             Layout.alignment: Qt.AlignHCenter
                             text: appsTab.filter === "pinned"
-                                  ? "Open All Apps, hover any app and tap the ☆ to pin it here"
+                                  ? "Open All Apps, right-click any app and choose Pin to Pinned"
                                   : "Try a different search term"
                             font.pixelSize: 11
                             color: Qt.alpha(Kirigami.Theme.textColor, 0.45)
@@ -1116,8 +1116,8 @@ Item {
                                 visible: section.compact && !section.isList
                                          && section.modelData.apps.length === 0
                                 width: parent.width
-                                text: "Nothing pinned yet — open All Apps, hover an app "
-                                      + "and tap the ☆ to pin it here"
+                                text: "Nothing pinned yet — open All Apps, right-click an app "
+                                      + "and choose Pin to Pinned"
                                 font.pixelSize: 11
                                 wrapMode: Text.WordWrap
                                 color: Qt.alpha(Kirigami.Theme.textColor, 0.45)

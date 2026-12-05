@@ -54,7 +54,13 @@ QtObject {
         showRecentFolders: false
         showPowerSession: false
         appNameFormat: 0          // NameOnly
-        onCountChanged: state.findAllAppsModel()
+        // inline handlers are connected before componentComplete, so they
+        // catch the initial autoPopulate refresh (a Connections object
+        // declared alongside would be created too late and miss it).
+        // modelReset fires on EVERY refresh (ksycoca change) even when the
+        // row count stays the same.
+        onModelReset: Qt.callLater(state.findAllAppsModel)
+        onCountChanged: Qt.callLater(state.findAllAppsModel)
     }
 
     // the flat all-apps child model inside kickerRoot (recreated by Plasma on
@@ -70,31 +76,39 @@ QtObject {
             if (child && child.description === "KICKER_ALL_MODEL") {
                 if (kickerAll !== child) {
                     kickerAll = child;
-                    kickerHarvester.model = child;
+                    // NOTE: DelegateModel.items fills SYNCHRONOUSLY when the
+                    // model is set at creation, and its countChanged signal
+                    // never fires in practice on Qt 6.8 — so the harvester is
+                    // (re)created per child-model instance and harvested right
+                    // away. A fresh child model instance arrives on every
+                    // ksycoca refresh, which makes this cover all updates.
+                    if (kickerHarvester) { kickerHarvester.destroy(); }
+                    kickerHarvester = kickerHarvesterComp.createObject(state, { model: child });
+                    harvestKickerApps(kickerHarvester);
                 }
                 return;
             }
         }
         if (kickerAll !== null) {
             kickerAll = null;
-            kickerHarvester.model = null;
+            if (kickerHarvester) { kickerHarvester.destroy(); kickerHarvester = null; }
         }
     }
 
     // DelegateModelGroup.items.get(i).model is the canonical QML way to read
     // rows of any QAbstractItemModel (role access without a ListView)
-    readonly property DelegateModel kickerHarvester: DelegateModel {
-        model: null
-        items.onCountChanged: state.harvestKickerApps()
+    property var kickerHarvester: null
+    readonly property Component kickerHarvesterComp: Component {
+        DelegateModel {}
     }
 
-    function harvestKickerApps() {
-        if (!kickerAll) { return; }
-        var n = kickerHarvester.items.count;
+    function harvestKickerApps(harv) {
+        if (!kickerAll || !harv || harv !== kickerHarvester) { return; }
+        var n = harv.items.count;
         if (n === 0) { return; }   // transient empty pass during a model reset
         var rows = [];
         for (var i = 0; i < n; i++) {
-            var md = kickerHarvester.items.get(i).model;
+            var md = harv.items.get(i).model;
             var favId = String(md.favoriteId || "");
             if (favId === "") { continue; }
             var id = favId.indexOf("applications:") === 0 ? favId.slice(13) : favId;

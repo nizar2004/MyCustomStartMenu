@@ -26,7 +26,12 @@ Item {
         target: appsTab.popupWindow
         function onVisibleChanged() {
             var w = appsTab.popupWindow;
-            if (w && !w.visible) { appsTab.pendingPower = ""; }
+            if (w && !w.visible) {
+                appsTab.pendingPower = "";
+                // stop the KRunner poll + drop the query when the menu closes
+                runnerPoll.stop();
+                DashState.runnerQuery = "";
+            }
         }
     }
 
@@ -228,7 +233,9 @@ Item {
             app = sections[selSection].apps[selPos];
         }
         if (!app && visibleApps.length > 0) { app = visibleApps[0]; }
-        if (app) { DashState.launch(app.path, app.id); }
+        if (!app) { return; }
+        if (app.krunnerIdx !== undefined) { DashState.triggerRunner(app.krunnerIdx); }
+        else { DashState.launch(app.path, app.id); }
     }
 
     // keep the keyboard-selected tile inside the viewport
@@ -616,6 +623,13 @@ Item {
                 return Utils.catOrder(x.name) - Utils.catOrder(y.name);
             });
         }
+
+        // Kickoff-style: KRunner matches (settings modules like "Fonts",
+        // "Mouse", …) listed under the local app matches while searching
+        if (q !== "" && DashState.runnerMatches.length > 0) {
+            secs.push({ name: "Search Results", icon: "edit-find",
+                        apps: DashState.runnerMatches, type: "list" });
+        }
         sections = secs;
     }
 
@@ -628,6 +642,8 @@ Item {
     // the new query (callLater runs callbacks in registration order, and
     // refresh() registers doRefresh first, so ordering is guaranteed).
     onSearchChanged: {
+        // feed Kickoff's search engine (KRunner) — settings modules etc.
+        DashState.runnerQuery = search.trim() === "" ? "" : search;
         refresh();
         if (search.trim() === "") { clearSel(); return; }
         Qt.callLater(function() {
@@ -645,6 +661,19 @@ Item {
         refresh();
         focusTimer.start();
         enterTimer.start();
+    }
+
+    // KRunner matches stream in asynchronously — poll while a search is
+    // active (cheap: a couple dozen rows) so results appear as they arrive
+    Timer {
+        id: runnerPoll
+        interval: 250
+        repeat: true
+        running: appsTab.search.trim() !== ""
+        onTriggered: {
+            DashState.harvestRunnerMatches();
+            appsTab.refresh();
+        }
     }
 
     Connections {
@@ -1025,21 +1054,23 @@ Item {
                         Item { height: 12 }
                         Kirigami.Icon {
                             Layout.alignment: Qt.AlignHCenter
-                            source: appsTab.filter === "pinned" ? "starred" : "edit-find"
+                            source: (appsTab.filter === "pinned" && appsTab.search === "")
+                                    ? "starred" : "edit-find"
                             implicitWidth: 42
                             implicitHeight: 42
                             opacity: 0.35
                         }
                         Text {
                             Layout.alignment: Qt.AlignHCenter
-                            text: appsTab.filter === "pinned" ? "Nothing pinned yet" : "No apps found"
+                            text: (appsTab.filter === "pinned" && appsTab.search === "")
+                                  ? "Nothing pinned yet" : "No results"
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
                             color: Qt.alpha(Kirigami.Theme.textColor, 0.75)
                         }
                         Text {
                             Layout.alignment: Qt.AlignHCenter
-                            text: appsTab.filter === "pinned"
+                            text: (appsTab.filter === "pinned" && appsTab.search === "")
                                   ? "Open All Apps, right-click any app and choose Pin to Pinned"
                                   : "Try a different search term"
                             font.pixelSize: 11

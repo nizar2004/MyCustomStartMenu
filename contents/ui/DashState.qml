@@ -142,6 +142,63 @@ QtObject {
         kickerFavorites.favorites = favs;
     }
 
+    // ------------------------------------------------------------------
+    // KRunner search — the same engine the native application launcher uses
+    // ------------------------------------------------------------------
+    // With the "services" + "systemsettings" runners a search finds regular
+    // apps AND settings modules ("fonts" → Fonts, "mouse" → Mouse, …) exactly
+    // like Kickoff. Matches stream in asynchronously; AppsTab polls
+    // harvestRunnerMatches() (cheap — a couple dozen rows) while searching.
+    property string runnerQuery: ""
+    property var runnerMatches: []     // [{id, krunnerIdx, name, icon, subtext, category}]
+
+    readonly property Kicker.RunnerModel runnerModel: Kicker.RunnerModel {
+        query: state.runnerQuery
+        runners: ["services", "systemsettings"]
+        mergeResults: true
+    }
+
+    property var runnerMatchesModel: null     // the merged matches model
+    property var _runnerDm: null
+    readonly property Component _runnerDmComp: Component { DelegateModel {} }
+
+    function syncRunnerMatches() {
+        if (runnerMatchesModel === null && runnerModel.count > 0) {
+            runnerMatchesModel = runnerModel.modelForRow(0);
+            _runnerDm = _runnerDmComp.createObject(state, { model: runnerMatchesModel });
+        }
+        harvestRunnerMatches();
+    }
+
+    function harvestRunnerMatches() {
+        if (runnerQuery === "") { runnerMatches = []; return; }
+        if (runnerMatchesModel === null) { syncRunnerMatches(); if (runnerMatchesModel === null) { return; } }
+        var n = _runnerDm.items.count;
+        var out = [];
+        for (var i = 0; i < n; i++) {
+            var md = _runnerDm.items.get(i).model;
+            out.push({
+                id: "krunner:" + i,
+                krunnerIdx: i,
+                name: String(md.display || ""),
+                icon: String(md.decoration || ""),
+                subtext: String(md.subtext || ""),
+                category: String(md.category || "")
+            });
+        }
+        runnerMatches = out;
+    }
+
+    // run a KRunner match (settings module, app, …) through KRunner itself
+    function triggerRunner(idx) {
+        if (runnerMatchesModel && idx >= 0) {
+            runnerMatchesModel.trigger(idx, "", {});
+        }
+        requestClose();
+    }
+
+    onRunnerQueryChanged: syncRunnerMatches()
+
     signal requestClose()
     signal resetView()
 

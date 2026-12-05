@@ -61,11 +61,17 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                // Kickoff's subtitle: Comment, else GenericName, else category
-                text: (row.modelData.description && row.modelData.description !== "")
-                      ? row.modelData.description
-                      : ((row.modelData.generic && row.modelData.generic !== "")
-                         ? row.modelData.generic : row.modelData.cat)
+                // KRunner match rows: subtext (e.g. "System Settings module").
+                // App rows: Kickoff's subtitle — Comment, else GenericName,
+                // else category.
+                text: row.modelData.krunnerIdx !== undefined
+                      ? ((row.modelData.subtext && row.modelData.subtext !== "")
+                         ? row.modelData.subtext
+                         : (row.modelData.category || "Search match"))
+                      : ((row.modelData.description && row.modelData.description !== "")
+                         ? row.modelData.description
+                         : ((row.modelData.generic && row.modelData.generic !== "")
+                            ? row.modelData.generic : row.modelData.cat))
                 elide: Text.ElideRight
                 font.pixelSize: 9
                 color: Qt.alpha(Kirigami.Theme.textColor, 0.5)
@@ -78,10 +84,17 @@ Item {
         cursorShape: Qt.PointingHandCursor
     }
     TapHandler {
-        onTapped: DashState.launch(row.modelData.path, row.modelData.id)
+        onTapped: {
+            if (row.modelData.krunnerIdx !== undefined) {
+                DashState.triggerRunner(row.modelData.krunnerIdx);
+            } else {
+                DashState.launch(row.modelData.path, row.modelData.id);
+            }
+        }
     }
     TapHandler {
         acceptedButtons: Qt.RightButton
+        enabled: row.modelData.krunnerIdx === undefined
         onTapped: (eventPoint) => row.tab.showTileMenu(row.modelData, row, eventPoint.position)
     }
 }

@@ -1,7 +1,9 @@
 pragma Singleton
 import QtQuick
+import QtQml.Models
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.plasma.private.mpris as Mpris
+import org.kde.plasma.private.kicker as Kicker
 import "js/Utils.js" as Utils
 
 QtObject {
@@ -20,14 +22,111 @@ QtObject {
     property real _prevTime: 0
 
     // ------------------------------------------------------------------
-    // Apps data
+    // Apps data — the native Kickoff model stack
+    // (org.kde.plasma.private.kicker — the same C++ models the KDE
+    // application launcher uses, backed by KSycoca)
     // ------------------------------------------------------------------
+    // Benefits over the old scanapps.sh pipeline: correct XDG precedence and
+    // dedupe by menuId, locale-collated sorting, localized names/icons, and
+    // live updates when applications are installed or removed.
     property var appList: []
     property var pinnedIds: []
     property var otherFavUrls: []
     property bool favsLoaded: false
 
     readonly property ListModel appsModel: ListModel {}
+
+    // favorites store for the launcher internals — kept in sync with our
+    // klauncherrc pins so no kactivitymanagerd dependency is introduced
+    readonly property Kicker.SimpleFavoritesModel kickerFavorites: Kicker.SimpleFavoritesModel {}
+
+    // Kickoff's composite model. With showAllApps it collects every
+    // application from the category tree into ONE flat, sorted, menuId-deduped
+    // list and prepends it as a child group marked with the description
+    // "KICKER_ALL_MODEL" — that child is what this widget lists.
+    readonly property Kicker.RootModel kickerRoot: Kicker.RootModel {
+        autoPopulate: true
+        favoritesModel: state.kickerFavorites
+        showAllApps: true
+        showAllAppsCategorized: false
+        showRecentApps: false
+        showRecentDocs: false
+        showRecentFolders: false
+        showPowerSession: false
+        appNameFormat: 0          // NameOnly
+        onCountChanged: state.findAllAppsModel()
+    }
+
+    // the flat all-apps child model inside kickerRoot (recreated by Plasma on
+    // every ksycoca change, so it is re-discovered on count changes)
+    property var kickerAll: null
+    // harvested rows: [{id, name, icon, description, path, row}] — `row` is
+    // the index in kickerAll, kept for the native trigger() launch path
+    property var kickerRows: []
+
+    function findAllAppsModel() {
+        for (var i = 0; i < kickerRoot.count; i++) {
+            var child = kickerRoot.modelForRow(i);
+            if (child && child.description === "KICKER_ALL_MODEL") {
+                if (kickerAll !== child) {
+                    kickerAll = child;
+                    kickerHarvester.model = child;
+                }
+                return;
+            }
+        }
+        if (kickerAll !== null) {
+            kickerAll = null;
+            kickerHarvester.model = null;
+        }
+    }
+
+    // DelegateModelGroup.items.get(i).model is the canonical QML way to read
+    // rows of any QAbstractItemModel (role access without a ListView)
+    readonly property DelegateModel kickerHarvester: DelegateModel {
+        model: null
+        items.onCountChanged: state.harvestKickerApps()
+    }
+
+    function harvestKickerApps() {
+        if (!kickerAll) { return; }
+        var n = kickerHarvester.items.count;
+        if (n === 0) { return; }   // transient empty pass during a model reset
+        var rows = [];
+        for (var i = 0; i < n; i++) {
+            var md = kickerHarvester.items.get(i).model;
+            var favId = String(md.favoriteId || "");
+            if (favId === "") { continue; }
+            var id = favId.indexOf("applications:") === 0 ? favId.slice(13) : favId;
+            var url = String(md.url || "");
+            var path = url.replace(/^file:\/\//, "");
+            try { path = decodeURIComponent(path); } catch (e) {}
+            var icon = String(md.decoration || "");
+            if (icon === "") { icon = "application-x-executable"; }
+            if (icon.charAt(0) === "/") { icon = "file://" + icon; }
+            rows.push({
+                id: id,
+                name: String(md.display || ""),
+                icon: icon,
+                description: String(md.description || ""),
+                path: path,
+                row: i
+            });
+        }
+        kickerRows = rows;
+        mergeAppMeta();
+    }
+
+    onPinnedIdsChanged: {
+        // mirror the pins into the native favorites model
+        var favs = [];
+        for (var i = 0; i < pinnedIds.length; i++) {
+            var id = pinnedIds[i];
+            if (!/\.desktop$/.test(id)) { id = id + ".desktop"; }
+            favs.push("applications:" + id);
+        }
+        kickerFavorites.favorites = favs;
+    }
 
     signal requestClose()
     signal resetView()
@@ -224,13 +323,12 @@ QtObject {
     // Data plumbing (executable data engine)
     // ------------------------------------------------------------------
     readonly property url sysUrl: Qt.resolvedUrl("../code/sysmon.sh")
-    readonly property url scanUrl: Qt.resolvedUrl("../code/scanapps.sh")
+    readonly property url metaUrl: Qt.resolvedUrl("../code/appmeta.sh")
     readonly property url infoUrl: Qt.resolvedUrl("../code/sysinfo.sh")
     readonly property url favsUrl: Qt.resolvedUrl("../code/readfavs.sh")
     readonly property url osUrl: Qt.resolvedUrl("../code/osid.sh")
     readonly property url recentUrl: Qt.resolvedUrl("../code/recent.sh")
     readonly property string sysCmd: "sh " + shUrl(sysUrl)
-    readonly property string scanCmd: "sh " + shUrl(scanUrl)
     readonly property string infoCmd: "sh " + shUrl(infoUrl)
     readonly property string favsCmd: "sh " + shUrl(favsUrl)
     readonly property string osCmd: "sh " + shUrl(osUrl)
@@ -334,8 +432,8 @@ QtObject {
                 state.parseSys(out);             // keep connected: periodic poll
                 return;
             }
-            if (base === state.scanCmd) {
-                state.parseApps(out);
+            if (state._metaCmdBase !== "" && base === state._metaCmdBase) {
+                state.parseAppMeta(out);
                 disconnectSource(sourceName);
                 return;
             }
@@ -389,25 +487,10 @@ QtObject {
 
     function init() {
         startSysPoll(10000);     // slow idle tick until the popup opens
-        rescanApps(true);
         readFavorites();
         readSysInfo();
         runOnce(osCmd);          // detect the distro once for the panel icon
         readRecent();
-    }
-
-    // The desktop-file scan is comparatively expensive, and the widget
-    // re-scans on every open. Cache it for a short while so flipping the
-    // menu open/closed repeatedly doesn't spawn scanapps.sh each time.
-    property real _lastScanTime: 0
-
-    function rescanApps(force) {
-        var now = Date.now();
-        if (!force && appList.length > 0 && (now - _lastScanTime) < 30000) {
-            return;
-        }
-        _lastScanTime = now;
-        runOnce(scanCmd);
     }
 
     function readFavorites() {
@@ -564,74 +647,79 @@ QtObject {
     }
 
     // ------------------------------------------------------------------
-    // Apps parsing & model
+    // App list building
     // ------------------------------------------------------------------
-    function parseApps(text) {
-        var out = [];
+    // The native model provides id/name/icon/description/path. XDG categories,
+    // exec and keywords are not model roles, so they are read straight from
+    // the .desktop files in one batch pass — once per model change, cached
+    // across rebuilds (appMeta), never per menu open.
+    property var appMeta: ({})     // id → {cats, exec, keywords, generic}
+    property string _metaCmdBase: ""
+
+    function mergeAppMeta() {
+        if (kickerRows.length === 0) { rebuildApps(); return; }
+        var missing = [];
+        for (var i = 0; i < kickerRows.length; i++) {
+            if (appMeta[kickerRows[i].id] === undefined) {
+                if (kickerRows[i].path !== "") {
+                    missing.push(kickerRows[i].path);
+                } else {
+                    appMeta[kickerRows[i].id] = { cats: "", exec: "", keywords: "", generic: "" };
+                }
+            }
+        }
+        if (missing.length > 0) {
+            var cmd = "sh " + shUrl(metaUrl);
+            for (var m = 0; m < missing.length; m++) { cmd += " " + sh(missing[m]); }
+            _metaCmdBase = cmd;
+            runOnce(cmd);
+        }
+        rebuildApps();
+    }
+
+    function parseAppMeta(text) {
         var lines = String(text).split("\n");
         for (var i = 0; i < lines.length; i++) {
             var f = lines[i].split("\u001f");
-            if (f.length < 6) { continue; }
-            var icon = f[2] !== "" ? f[2] : "application-x-executable";
-            if (icon.charAt(0) === "/") { icon = "file://" + icon; }
-            out.push({
-                id: f[0], name: f[1],
-                icon: icon,
-                cats: f[3], exec: f[4], path: f[5],
-                generic: f[6] || "", keywords: f[7] || ""
-            });
+            if (f.length >= 5 && f[0] !== "") {
+                appMeta[f[0]] = { cats: f[1], exec: f[2], keywords: f[3], generic: f[4] };
+            }
         }
-        if (out.length > 0) {
-            out.sort(function(a, b) { return a.name.localeCompare(b.name); });
-            // dedupe by display name (case-insensitive); the scan order follows
-            // XDG precedence, so user-directory entries win over system ones —
-            // same behavior as the KDE application launcher
-            var seen = {};
-            var deduped = [];
-            for (var d = 0; d < out.length; d++) {
-                var key = out[d].name.toLowerCase();
-                if (seen[key]) { continue; }
-                seen[key] = true;
-                deduped.push(out[d]);
-            }
-            appList = deduped;
-
-            // self-heal: drop pins that no longer match any installed app
-            var pruned = [];
-            var changed = false;
-            for (var p = 0; p < pinnedIds.length; p++) {
-                var found = false;
-                for (var q = 0; q < deduped.length; q++) {
-                    if (deduped[q].id === pinnedIds[p]) { found = true; break; }
-                }
-                if (found) {
-                    pruned.push(pinnedIds[p]);
-                } else {
-                    changed = true;
-                }
-            }
-            if (changed) {
-                pinnedIds = pruned;
-                writeFavorites();
-            }
-
-            rebuildApps();
-        }
+        rebuildApps();
     }
 
     function rebuildApps() {
+        // self-heal: drop pins that no longer match any installed app
+        var pruned = [];
+        var changed = false;
+        for (var p = 0; p < pinnedIds.length; p++) {
+            var known = false;
+            for (var q = 0; q < kickerRows.length; q++) {
+                if (kickerRows[q].id === pinnedIds[p]) { known = true; break; }
+            }
+            if (known) { pruned.push(pinnedIds[p]); } else { changed = true; }
+        }
+        if (changed) {
+            pinnedIds = pruned;
+            writeFavorites();
+        }
+
         var rows = [];
-        for (var i = 0; i < appList.length; i++) {
-            var a = appList[i];
-            var cat = Utils.resolveCat(a.cats);
+        for (var i = 0; i < kickerRows.length; i++) {
+            var a = kickerRows[i];
+            var meta = appMeta[a.id] || { cats: "", exec: "", keywords: "", generic: "" };
+            var cat = Utils.resolveCat(meta.cats);
             rows.push({
                 id: a.id, name: a.name, icon: a.icon,
                 cat: cat.name, catIcon: cat.icon,
                 pinned: pinnedIds.indexOf(a.id) >= 0,
-                path: a.path, exec: a.exec,
-                generic: a.generic, keywords: a.keywords
+                path: a.path, exec: meta.exec,
+                generic: meta.generic,
+                description: a.description,
+                keywords: meta.keywords
             });
         }
+        appList = rows;
         appsModel.clear();
         if (rows.length > 0) { appsModel.append(rows); }
     }
@@ -699,17 +787,28 @@ QtObject {
     // Actions
     // ------------------------------------------------------------------
     function launch(path, id) {
-        // Launch the app exactly like the native KDE application launcher
-        // (Kickoff): KIO's ApplicationLauncherJob → KProcessRunner registers
-        // the process with the user systemd manager (app-<name>@<uuid>
-        // .service, Slice=app.slice) or forks it fully detached; stdio always
-        // lands on the journal or /dev/null — never on a plasmashell pipe or
-        // a GLib journald stream that can be closed underneath the app (that
-        // is what made Electron apps such as Discord crash with
-        // "write EPIPE"). The whole mechanism lives in launchapp.sh because
-        // the executable engine runs command strings without a shell (no
-        // pipes, no || fallbacks): one plain "sh <script> <args>" call, the
-        // same shape as this widget's other engine commands.
+        // Launch exactly like the native application launcher: the model's
+        // trigger() runs the entry through KIO's ApplicationLauncherJob →
+        // KProcessRunner — the process registers with the user systemd
+        // manager (app-<name>@<uuid>.service, Slice=app.slice) or forks fully
+        // detached; stdio lands on the journal or /dev/null, never on a
+        // plasmashell pipe (that was what crashed Electron apps with
+        // "write EPIPE"). launchapp.sh stays as the fallback for entries the
+        // model does not know about (row shifted after a ksycoca change, or a
+        // path passed in from somewhere else).
+        if (kickerAll && id !== undefined && id !== null && String(id) !== "") {
+            var want = String(id);
+            for (var i = 0; i < kickerRows.length; i++) {
+                if (kickerRows[i].id === want) {
+                    if (kickerAll.trigger(kickerRows[i].row, "", {})) {
+                        noteLaunch(id);
+                        requestClose();
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
         runOnce("sh " + shUrl(Qt.resolvedUrl("../code/launchapp.sh"))
               + " " + sh(String(path)) + " " + sh(String(id)));
         noteLaunch(id);

@@ -54,8 +54,8 @@ PlasmoidItem {
         DashState.setSysPollForeground(expanded);
         if (expanded) {
             DashState.resetView();
-            // pick up newly installed/removed apps and pin changes
-            DashState.rescanApps();
+            // pin changes are re-read; the app list itself is the native
+            // Kickoff model and updates itself on install/uninstall
             DashState.readFavorites();
         } else {
             // no reason to keep polling the phone while hidden

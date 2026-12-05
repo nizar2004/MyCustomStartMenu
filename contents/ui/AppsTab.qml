@@ -551,10 +551,11 @@ Item {
         for (var k = 0; k < m.count; k++) {
             var app = m.get(k);
             if (toks.length > 0) {
-                // match every word against name, generic name, keywords,
-                // command and category — e.g. "browser" finds Firefox via its
-                // GenericName, "ide" finds editors via Keywords
-                var hay = (app.name + " " + (app.generic || "") + " "
+                // match every word against name, description, generic name,
+                // keywords, command and category — e.g. "browser" finds
+                // Firefox via its GenericName, "ide" finds editors via Keywords
+                var hay = (app.name + " " + (app.description || "") + " "
+                        + (app.generic || "") + " "
                         + (app.keywords || "") + " " + app.exec + " "
                         + app.cat).toLowerCase();
                 var hit = true;

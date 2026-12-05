@@ -61,8 +61,11 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: (row.modelData.generic && row.modelData.generic !== "")
-                      ? row.modelData.generic : row.modelData.cat
+                // Kickoff's subtitle: Comment, else GenericName, else category
+                text: (row.modelData.description && row.modelData.description !== "")
+                      ? row.modelData.description
+                      : ((row.modelData.generic && row.modelData.generic !== "")
+                         ? row.modelData.generic : row.modelData.cat)
                 elide: Text.ElideRight
                 font.pixelSize: 9
                 color: Qt.alpha(Kirigami.Theme.textColor, 0.5)

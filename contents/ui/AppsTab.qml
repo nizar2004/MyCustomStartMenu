@@ -676,6 +676,61 @@ Item {
         }
     }
 
+    // hidden harvester: required-property delegates read the match roles the
+    // same way Kickoff's own delegates do, and each delegate reports itself
+    // (with its data) into DashState.runnerMatches — rows that stream in
+    // later simply report themselves when their delegate is created
+    Item {
+        id: runnerHarvest
+        visible: false
+        width: 0
+        height: 0
+        property var rows: ({})
+
+        function note(i, d, deco, sub, cat) {
+            var icon = String(deco || "");
+            if (icon.charAt(0) === "/") { icon = "file://" + icon; }
+            rows[i] = { krunnerIdx: i, name: String(d || ""), icon: icon,
+                        subtext: String(sub || ""), category: String(cat || "") };
+            assemble();
+        }
+        function assemble() {
+            var out = [];
+            for (var k = 0; k < repeater.count; k++) {
+                if (rows[k] !== undefined) {
+                    var r = rows[k];
+                    r.id = "krunner:" + k;
+                    out.push(r);
+                }
+            }
+            DashState.runnerMatches = out;
+        }
+
+        Repeater {
+            id: repeater
+            model: DashState.runnerMatchesModel
+            delegate: Item {
+                // NOTE: no required properties — subtext/category can be
+                // invalid QVariants for some matches, and a required string
+                // then fails the whole delegate ("was not initialized").
+                // Context role reads + guards never fail; `index` is the
+                // Repeater row number (the model has no "index" role).
+                Component.onCompleted: {
+                    var d = "", deco = "", sub = "", cat = "";
+                    try { if (display !== undefined && display !== null) { d = String(display); } } catch (e) {}
+                    try { if (decoration !== undefined && decoration !== null) { deco = String(decoration); } } catch (e) {}
+                    try { if (subtext !== undefined && subtext !== null) { sub = String(subtext); } } catch (e) {}
+                    try { if (category !== undefined && category !== null) { cat = String(category); } } catch (e) {}
+                    runnerHarvest.note(index, d, deco, sub, cat);
+                }
+            }
+        }
+        Connections {
+            target: repeater
+            function onCountChanged() { runnerHarvest.rows = {}; Qt.callLater(runnerHarvest.assemble) }
+        }
+    }
+
     Connections {
         target: DashState
         function onAppListChanged() { appsTab.refresh() }

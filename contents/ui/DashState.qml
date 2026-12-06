@@ -153,40 +153,30 @@ QtObject {
     property var runnerMatches: []     // [{id, krunnerIdx, name, icon, subtext, category}]
 
     readonly property Kicker.RunnerModel runnerModel: Kicker.RunnerModel {
-        query: state.runnerQuery
+        // NOTE: runners/mergeResults must be set BEFORE query — the models
+        // initialize lazily at the first non-empty setQuery, using whatever
+        // runner list is current at that moment. IDs are the runner plugin
+        // ids (the .so file stems), e.g. "krunner_services".
         runners: ["services", "systemsettings"]
         mergeResults: true
+        query: state.runnerQuery
     }
 
     property var runnerMatchesModel: null     // the merged matches model
-    property var _runnerDm: null
-    readonly property Component _runnerDmComp: Component { DelegateModel {} }
 
     function syncRunnerMatches() {
         if (runnerMatchesModel === null && runnerModel.count > 0) {
             runnerMatchesModel = runnerModel.modelForRow(0);
-            _runnerDm = _runnerDmComp.createObject(state, { model: runnerMatchesModel });
         }
-        harvestRunnerMatches();
     }
 
+    // rows are collected by AppsTab's Repeater harvester (required-property
+    // delegates read roles through the standard view machinery — a
+    // DelegateModel items.get().model read returns empty role data for this
+    // proxy on Qt 6.8); this only makes sure the matches model is captured
     function harvestRunnerMatches() {
         if (runnerQuery === "") { runnerMatches = []; return; }
-        if (runnerMatchesModel === null) { syncRunnerMatches(); if (runnerMatchesModel === null) { return; } }
-        var n = _runnerDm.items.count;
-        var out = [];
-        for (var i = 0; i < n; i++) {
-            var md = _runnerDm.items.get(i).model;
-            out.push({
-                id: "krunner:" + i,
-                krunnerIdx: i,
-                name: String(md.display || ""),
-                icon: String(md.decoration || ""),
-                subtext: String(md.subtext || ""),
-                category: String(md.category || "")
-            });
-        }
-        runnerMatches = out;
+        syncRunnerMatches();
     }
 
     // run a KRunner match (settings module, app, …) through KRunner itself
